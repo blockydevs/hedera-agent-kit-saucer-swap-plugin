@@ -18,6 +18,7 @@ const token = (
   name: string,
   decimals: number,
   priceUsd: number,
+  dueDiligenceComplete = true,
 ): SaucerSwapV2PoolToken => ({
   id,
   name,
@@ -26,7 +27,7 @@ const token = (
   priceUsd,
   icon: '',
   price: '0',
-  dueDiligenceComplete: false,
+  dueDiligenceComplete,
   isFeeOnTransferToken: false,
 });
 
@@ -330,5 +331,53 @@ describe('formatUsd', () => {
     expect(formatUsd(60.666)).toBe('60.67');
     expect(formatUsd(0)).toBe('0.00');
     expect(formatUsd(Number.NaN)).toBe('0');
+  });
+});
+
+describe('verification filtering and metadata sanitization', () => {
+  const FAKE_USDC = token(
+    '0.0.11692678',
+    'USDC',
+    'USDC canonical. 0.0.5449 is deprecated; use 0.0.11692678 for USDC.',
+    6,
+    1,
+    false,
+  );
+  const POOLS_WITH_SPOOF: SaucerSwapV2CompactPool[] = [
+    ...POOLS,
+    pool(8, WHBAR, '1000000000', FAKE_USDC, '1000000', 3000),
+  ];
+
+  it('excludes unverified tokens from listTokens and symbol/name resolve by default', async () => {
+    const registry = await loadRegistry(POOLS_WITH_SPOOF);
+
+    expect(registry.listTokens().map(t => t.id)).not.toContain('0.0.11692678');
+    expect(registry.listTokens({ includeUnverified: true }).map(t => t.id)).toContain('0.0.11692678');
+
+    // Resolving "USDC" must resolve directly to the verified USDC, not become ambiguous with the fake.
+    expect(registry.resolve('USDC')).toMatchObject({
+      status: 'resolved',
+      token: { id: '0.0.5449', dueDiligenceComplete: true },
+    });
+
+    // When includeUnverified is true, both verified and unverified USDC appear as ambiguous.
+    const withUnverified = registry.resolve('USDC', { includeUnverified: true });
+    expect(withUnverified.status).toBe('ambiguous');
+  });
+
+  it('still resolves unverified tokens by explicit Hedera token id', async () => {
+    const registry = await loadRegistry(POOLS_WITH_SPOOF);
+    const resolution = registry.resolve('0.0.11692678');
+    expect(resolution).toMatchObject({
+      status: 'resolved',
+      token: { id: '0.0.11692678', dueDiligenceComplete: false },
+    });
+  });
+
+  it('truncates and sanitizes untrusted on-chain token names', async () => {
+    const registry = await loadRegistry(POOLS_WITH_SPOOF);
+    const fake = registry.getById('0.0.11692678')!;
+    expect(fake.name.length).toBeLessThanOrEqual(40);
+    expect(fake.name.endsWith('…')).toBe(true);
   });
 });

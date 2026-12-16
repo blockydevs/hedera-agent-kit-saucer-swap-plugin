@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SAUCER_SWAP_CONFIG } from "./constants";
 import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from "./service/token-registry-service";
 
 /**
@@ -43,6 +44,16 @@ export const swapV2Parameters = () => z.object({
   tokenOut: z.string().describe(`Token being bought. ${TOKEN_REFERENCE}`),
   amountIn: z.number().describe(AMOUNT_IN),
   recipientAddress: z.string().optional().describe("Recipient address. Defaults to the operator account."),
+  slippageToleranceBps: z
+    .number()
+    .int()
+    .min(0)
+    .max(SAUCER_SWAP_CONFIG.MAX_SLIPPAGE_BPS)
+    .optional()
+    .describe(
+      `Maximum acceptable slippage in basis points (1 bps = 0.01%, e.g. 50 = 0.5%). ` +
+      `Defaults to ${SAUCER_SWAP_CONFIG.DEFAULT_SLIPPAGE_BPS} (0.5%).`,
+    ),
 });
 
 export const listSaucerSwapTokensParameters = () => z.object({
@@ -57,12 +68,27 @@ export const listSaucerSwapTokensParameters = () => z.object({
     .string()
     .optional()
     .describe('Optional filter matched against token symbol and name, e.g. "usd".'),
+  includeUnverified: z
+    .boolean()
+    .optional()
+    .describe(
+      'Whether to include tokens that have not completed SaucerSwap due diligence. ' +
+      'Defaults to false (verified tokens only).',
+    ),
 });
 
 export const findSaucerSwapTokenParameters = () => z.object({
   query: z
     .string()
     .describe('What the user called the token: symbol, name, Hedera token id or EVM address.'),
+  includeUnverified: z
+    .boolean()
+    .optional()
+    .describe(
+      'Whether to include unverified tokens when searching by symbol or name. ' +
+      'Explicit Hedera token IDs and EVM addresses always resolve regardless of this flag. ' +
+      'Defaults to false.',
+    ),
 });
 
 export const listSaucerSwapPoolsParameters = () => z.object({

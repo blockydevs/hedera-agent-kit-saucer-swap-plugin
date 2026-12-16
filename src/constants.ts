@@ -2,6 +2,14 @@
 export const SAUCER_SWAP_CONFIG = {
   DEFAULT_DEADLINE_SECONDS: 120, // 2 minutes
 
+  // Slippage protection (in basis points: 1 bps = 0.01%)
+  DEFAULT_SLIPPAGE_BPS: 50, // 0.5%
+  MAX_SLIPPAGE_BPS: 5000, // 50%
+
+  // Token metadata sanitization limits
+  MAX_TOKEN_SYMBOL_LENGTH: 20,
+  MAX_TOKEN_NAME_LENGTH: 40,
+
   // Gas limits
   SWAP_GAS_LIMIT: 15_000_000,
   QUOTE_GAS_LIMIT: 15_000_000,

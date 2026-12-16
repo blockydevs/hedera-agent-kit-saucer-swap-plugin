@@ -3,9 +3,10 @@ import { getSwapQuoteV2Parameters, getSwapQuoteV2ParametersNormalised, swapV2Par
 import { Client } from "@hiero-ledger/sdk";
 import { ethers } from "ethers";
 import z from 'zod';
-import { feeTierToPercent, toBaseUnitBigInt, toSafeExactNumber } from "./utils";
+import { calculateSlippageBounds, feeTierToPercent, toBaseUnitBigInt, toSafeExactNumber } from "./utils";
 import SwapRouterAbi from './abi/SwapRouter.json'
 import { SaucerSwapV2ConfigService } from "./service/saucer-swap-v2-config-service";
+import { SaucerSwapV2QueryService } from "./service/saucer-swap-v2-query-service.interface";
 import { buildEncodedPath } from "./utils/swap-path";
 import { SAUCER_SWAP_CONFIG } from "./constants";
 import {
@@ -26,6 +27,12 @@ export type ResolvedSwapV2Context = {
     isOutputWrappedHBAR: boolean;
     recipientAccountId: string;
     feePercent: number;
+    /** Quoted output in the output token's base units before slippage. */
+    quotedAmountOutBase: bigint;
+    /** Minimum acceptable output in the output token's base units after slippage. */
+    amountOutMinimumBase: bigint;
+    /** Slippage tolerance applied, in basis points. */
+    slippageToleranceBps: number;
 };
 
 export type NormalisedSwapV2Params = {
@@ -146,6 +153,7 @@ export default class SaucerSwapV2ParameterNormaliser {
         registry: SaucerSwapTokenRegistry,
         mirrorNode: IHederaMirrornodeService,
         client: Client,
+        queryService: SaucerSwapV2QueryService,
     ) : Promise<NormalisedSwapV2Params> {
         const parsedParams: z.infer<ReturnType<typeof swapV2Parameters>> =
         this.parseParamsWithSchema(params, swapV2Parameters, context);
@@ -178,6 +186,16 @@ export default class SaucerSwapV2ParameterNormaliser {
         const isOutputWrappedHBAR =
           tokenOut.evmAddress.toLowerCase() === wrappedHBarEvmAddress.toLowerCase();
 
+        const slippageToleranceBps =
+            parsedParams.slippageToleranceBps ?? SAUCER_SWAP_CONFIG.DEFAULT_SLIPPAGE_BPS;
+        const quotedAmountOut = await queryService.getSwapQuote(
+            tokenIn.evmAddress,
+            tokenOut.evmAddress,
+            amountIn,
+            poolFeesInHexFormat.toLowerCase(),
+        );
+        const { min: amountOutMinimum } = calculateSlippageBounds(quotedAmountOut, slippageToleranceBps);
+
         const exactInputParams = {
             path: routeDataWithFee,
             recipient: isOutputWrappedHBAR
@@ -185,7 +203,7 @@ export default class SaucerSwapV2ParameterNormaliser {
                 : recipientAddress,
             deadline: Math.floor(Date.now() / 1000) + SAUCER_SWAP_CONFIG.DEFAULT_DEADLINE_SECONDS,
             amountIn: amountIn,
-            amountOutMinimum: 0
+            amountOutMinimum,
         };
 
         const swapEncoded = abiSwapRouterInterface.encodeFunctionData('exactInput', [exactInputParams]);
@@ -193,7 +211,7 @@ export default class SaucerSwapV2ParameterNormaliser {
         const multiCallParam = [
             swapEncoded,
             isOutputWrappedHBAR
-                ? abiSwapRouterInterface.encodeFunctionData('unwrapWHBAR', [0, recipientAddress])
+                ? abiSwapRouterInterface.encodeFunctionData('unwrapWHBAR', [amountOutMinimum, recipientAddress])
                 : abiSwapRouterInterface.encodeFunctionData('refundETH'),
         ];
 
@@ -219,6 +237,9 @@ export default class SaucerSwapV2ParameterNormaliser {
                 isOutputWrappedHBAR,
                 recipientAccountId: recipient,
                 feePercent: feeTierToPercent(poolFees),
+                quotedAmountOutBase: quotedAmountOut,
+                amountOutMinimumBase: amountOutMinimum,
+                slippageToleranceBps,
             },
         };
     }

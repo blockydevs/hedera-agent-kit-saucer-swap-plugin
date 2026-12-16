@@ -6,7 +6,14 @@ import {
 } from "./saucer-swap-rest-pools-service.interface";
 import { PoolFinderService } from "./pool-finder-service";
 import { AmbiguousTokenError, TokenNotFoundError } from "../errors";
-import { feeTierToPercent, poolLiquidityUsd, poolSideLiquidityUsd } from "../utils";
+import { SAUCER_SWAP_CONFIG } from "../constants";
+import {
+  feeTierToPercent,
+  formatVerificationStatus,
+  poolLiquidityUsd,
+  poolSideLiquidityUsd,
+  sanitizeTokenMetadata,
+} from "../utils";
 
 /** A token reachable through at least one SaucerSwap V2 pool. */
 export type SaucerSwapTokenInfo = {
@@ -32,8 +39,8 @@ export type SaucerSwapPoolSummary = {
   /** Fee tier in hundredths of a bip: 500 = 0.05 %, 3000 = 0.3 %. */
   fee: number;
   feePercent: number;
-  tokenA: { id: string; symbol: string; decimals: number };
-  tokenB: { id: string; symbol: string; decimals: number };
+  tokenA: { id: string; symbol: string; decimals: number; dueDiligenceComplete: boolean };
+  tokenB: { id: string; symbol: string; decimals: number; dueDiligenceComplete: boolean };
   liquidityUsd: number;
 };
 
@@ -116,9 +123,10 @@ export class SaucerSwapTokenRegistry {
           tokensById.set(token.id, {
             id: token.id,
             evmAddress: toEvmAddress(token.id),
-            // Testnet has tokens whose symbol carries stray whitespace (" TIOT dev").
-            symbol: (token.symbol ?? '').trim(),
-            name: (token.name ?? '').trim(),
+            // Testnet has tokens whose symbol carries stray whitespace (" TIOT dev")
+            // and HTS token names are free-text up to 100 bytes (untrusted on-chain metadata).
+            symbol: sanitizeTokenMetadata(token.symbol, SAUCER_SWAP_CONFIG.MAX_TOKEN_SYMBOL_LENGTH),
+            name: sanitizeTokenMetadata(token.name, SAUCER_SWAP_CONFIG.MAX_TOKEN_NAME_LENGTH),
             decimals: token.decimals,
             priceUsd: Number(token.priceUsd) || 0,
             liquidityUsd: sideLiquidityUsd,
@@ -137,8 +145,21 @@ export class SaucerSwapTokenRegistry {
     return this.tokensById.size;
   }
 
+  get verifiedTokenCount(): number {
+    let count = 0;
+    for (const token of this.tokensById.values()) {
+      if (this.isVerifiedToken(token)) count += 1;
+    }
+    return count;
+  }
+
   get poolCount(): number {
     return this.rawPools.length;
+  }
+
+  /** Whether a token has completed SaucerSwap due diligence (or is the configured WHBAR). */
+  isVerifiedToken(token: SaucerSwapTokenInfo): boolean {
+    return token.dueDiligenceComplete || this.isWrappedHbar(token.id);
   }
 
   getById(tokenId: string): SaucerSwapTokenInfo | undefined {
@@ -152,11 +173,16 @@ export class SaucerSwapTokenRegistry {
 
   /**
    * Tradable tokens ranked by USD liquidity, optionally filtered by a substring
-   * of the symbol or name.
+   * of the symbol or name. Unverified tokens are excluded by default unless
+   * `includeUnverified` is true.
    */
-  listTokens(options: { limit?: number; search?: string } = {}): SaucerSwapTokenInfo[] {
+  listTokens(
+    options: { limit?: number; search?: string; includeUnverified?: boolean } = {},
+  ): SaucerSwapTokenInfo[] {
     const needle = options.search?.trim().toLowerCase();
-    const all = this.byLiquidity();
+    const all = options.includeUnverified
+      ? this.byLiquidity()
+      : this.byLiquidity().filter(t => this.isVerifiedToken(t));
     const filtered = needle
       ? all.filter(
           t =>
@@ -236,7 +262,7 @@ export class SaucerSwapTokenRegistry {
    * tokens comes back as `ambiguous` for the caller to resolve with the user
    * rather than being silently narrowed to the largest match.
    */
-  resolve(query: string): TokenResolution {
+  resolve(query: string, options: { includeUnverified?: boolean } = {}): TokenResolution {
     const raw = (query ?? '').trim();
     if (!raw) {
       return { status: 'not_found', query: raw, suggestions: this.suggestions() };
@@ -259,7 +285,11 @@ export class SaucerSwapTokenRegistry {
 
     // An exact symbol hit beats a name hit, which beats a substring hit; only
     // within the first tier that matches at all can the result be ambiguous.
-    const all = this.byLiquidity();
+    // Unverified tokens are excluded from symbol/name resolution by default so
+    // an attacker cannot spoof a verified symbol; they remain reachable by ID.
+    const all = options.includeUnverified
+      ? this.byLiquidity()
+      : this.byLiquidity().filter(t => this.isVerifiedToken(t));
     for (const matches of tiers.map(tier => all.filter(tier))) {
       if (matches.length === 1) return { status: 'resolved', token: matches[0] };
       if (matches.length > 1) return { status: 'ambiguous', query: raw, candidates: matches };
@@ -312,13 +342,15 @@ export class SaucerSwapTokenRegistry {
       feePercent: feeTierToPercent(pool.fee),
       tokenA: {
         id: pool.tokenA.id,
-        symbol: (pool.tokenA.symbol ?? '').trim(),
+        symbol: sanitizeTokenMetadata(pool.tokenA.symbol, SAUCER_SWAP_CONFIG.MAX_TOKEN_SYMBOL_LENGTH),
         decimals: pool.tokenA.decimals,
+        dueDiligenceComplete: Boolean(pool.tokenA.dueDiligenceComplete),
       },
       tokenB: {
         id: pool.tokenB.id,
-        symbol: (pool.tokenB.symbol ?? '').trim(),
+        symbol: sanitizeTokenMetadata(pool.tokenB.symbol, SAUCER_SWAP_CONFIG.MAX_TOKEN_SYMBOL_LENGTH),
         decimals: pool.tokenB.decimals,
+        dueDiligenceComplete: Boolean(pool.tokenB.dueDiligenceComplete),
       },
       liquidityUsd: poolLiquidityUsd(pool),
     };
@@ -369,7 +401,8 @@ export class SaucerSwapTokenRegistry {
 
 /** Compact one-line token description used in tool output and error messages. */
 export const describeToken = (token: SaucerSwapTokenInfo): string =>
-  `${token.symbol} — ${token.name} — id ${token.id} — ${token.decimals} decimals — ` +
+  `${formatVerificationStatus(token.dueDiligenceComplete)} "${token.symbol}" (name: "${token.name}") — ` +
+  `id ${token.id} — ${token.decimals} decimals — ` +
   `$${formatUsd(token.liquidityUsd)} liquidity in ${token.poolCount} pool(s)`;
 
 export const formatUsd = (value: number): string => {
