@@ -18,10 +18,12 @@ import {
 import { z } from "zod";
 import { Client, Status } from "@hiero-ledger/sdk";
 import { SaucerSwapV2ConfigService } from "../service/saucer-swap-v2-config-service";
+import { SaucerSwapV2QueryServiceImpl } from "../service/saucer-swap-v2-query-service-impl";
 import { SaucerSwapApiServiceImpl } from "../service/saucer-swap-rest-pools-service";
 import { SaucerSwapTokenRegistry } from "../service/token-registry-service";
 import { SaucerSwapError, TokenNotAssociatedError, logToolError } from "../errors";
-import { describeTokenForUser } from "../utils";
+import { describeTokenForUser, formatTokenAmount } from "../utils";
+import { SAUCER_SWAP_CONFIG } from "../constants";
 import { isTokenAssociated } from "../utils/token-association";
 import { ensureTokenAllowance } from "../utils/token-allowance";
 import { LIST_TOKENS_TOOL } from "./list-saucerswap-tokens";
@@ -52,17 +54,23 @@ Parameters:
 - tokenOut (str, required): The token being bought, same formats.
 - amountIn (number, required): The amount of tokenIn to sell, in display units.
 - recipientAddress (str, optional): The account to receive the output tokens. Defaults to the operator account.
+- slippageToleranceBps (number, optional): Maximum acceptable slippage in basis points (1 bps = 0.01%, e.g. 50 = 0.5%). Defaults to ${SAUCER_SWAP_CONFIG.DEFAULT_SLIPPAGE_BPS} (${SAUCER_SWAP_CONFIG.DEFAULT_SLIPPAGE_BPS / 100}%).
 
-Note: the swap executes at whatever price the pool gives — there is no slippage limit — so keep
-amounts modest on low-liquidity pairs.
+Slippage protection is enforced automatically by quoting the swap first and setting amountOutMinimum accordingly.
 `;
 
-const postProcess = (response: RawTransactionResponse, resolved: ResolvedSwapV2Context) =>
-    `Swapped ${resolved.amountInDisplay} ` +
-    `${describeTokenForUser(resolved.tokenIn.symbol, resolved.tokenIn.id, resolved.isInputWrappedHBAR)} ` +
-    `for ${describeTokenForUser(resolved.tokenOut.symbol, resolved.tokenOut.id, resolved.isOutputWrappedHBAR)} ` +
-    `through the ${resolved.feePercent}% fee pool, ` +
-    `sent to ${resolved.recipientAccountId}.\nTransaction ID: ${response.transactionId}`;
+const postProcess = (response: RawTransactionResponse, resolved: ResolvedSwapV2Context) => {
+    const minOut = formatTokenAmount(resolved.amountOutMinimumBase, resolved.tokenOut.decimals);
+    const slippagePct = resolved.slippageToleranceBps / 100;
+    return (
+        `Swapped ${resolved.amountInDisplay} ` +
+        `${describeTokenForUser(resolved.tokenIn.symbol, resolved.tokenIn.id, resolved.isInputWrappedHBAR)} ` +
+        `for ${describeTokenForUser(resolved.tokenOut.symbol, resolved.tokenOut.id, resolved.isOutputWrappedHBAR)} ` +
+        `through the ${resolved.feePercent}% fee pool ` +
+        `(min output: ${minOut}, slippage tolerance: ${slippagePct}%), ` +
+        `sent to ${resolved.recipientAccountId}.\nTransaction ID: ${response.transactionId}`
+    );
+};
 
 const resolveSignerAccountId = (context: Context, client: Client): string | undefined => {
     if (context.mode === AgentMode.RETURN_BYTES) {
@@ -136,8 +144,10 @@ export class SwapV2Tool extends BaseTool<SwapV2RawParams, SwapV2NormalisedParams
             config.getWrappedHBARTokenId().toString(),
         );
 
+        const queryService = new SaucerSwapV2QueryServiceImpl(client.ledgerId!, mirrorNode, config);
+
         const normalised = await SaucerSwapV2ParameterNormaliser.normaliseSwapV2Params(
-            params, context, config, registry, mirrorNode, client,
+            params, context, config, registry, mirrorNode, client, queryService,
         );
 
         return {

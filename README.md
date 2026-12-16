@@ -96,11 +96,13 @@ Amounts are always in display units: `swap 100 HBAR` means `amountIn: 100`, not 
   - Parameters:
     - `limit` (number, optional): How many to return, 1–100 (default 25)
     - `search` (string, optional): Filter on symbol or name, e.g. `"usd"`
-  - Returns: Symbol, name, Hedera id, decimals, USD price, USD liquidity and pool count per token
+    - `includeUnverified` (boolean, optional): Include tokens that have not completed SaucerSwap due diligence (default `false`)
+  - Returns: Verification status, symbol, name, Hedera id, decimals, USD price, USD liquidity and pool count per token
 
 - **`find_saucerswap_token_tool`** - Resolve what the user typed to one token id
   - Parameters:
     - `query` (string, required): Symbol, name, Hedera id or EVM address
+    - `includeUnverified` (boolean, optional): Include unverified tokens when searching by symbol or name (default `false`; explicit IDs always resolve)
   - Returns: The matched token plus what it can be swapped for; or the candidate list when the
     query is ambiguous; or suggestions when nothing matches
 
@@ -125,7 +127,8 @@ Amounts are always in display units: `swap 100 HBAR` means `amountIn: 100`, not 
     - `tokenOut` (string, required): The token being bought
     - `amountIn` (number, required): The amount of `tokenIn` to sell, in display units
     - `recipientAddress` (string, optional): The address to receive the output tokens (defaults to operator account)
-  - Returns: Transaction ID and a confirmation naming both tokens
+    - `slippageToleranceBps` (number, optional): Maximum acceptable slippage in basis points (1 bps = 0.01%, default `50` = 0.5%, max `5000` = 50%)
+  - Returns: Transaction ID and a confirmation naming both tokens and the enforced minimum output
 
 ### Error codes
 
@@ -161,8 +164,6 @@ lists tokens, resolves a symbol and then quotes makes one HTTP request rather th
 
 - **Single-hop routing.** A swap only works when both tokens share a pool. `POOL_NOT_FOUND`
   reports what each token *can* be traded against so the agent can propose a workable pair.
-- **No slippage limit.** Swaps are submitted with `amountOutMinimum: 0`, so they execute at
-  whatever price the pool gives. Keep amounts modest on thin pairs.
 
 ## Development
 

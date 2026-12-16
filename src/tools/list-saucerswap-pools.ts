@@ -18,6 +18,7 @@ import {
     formatUsd,
 } from "../service/token-registry-service";
 import { SaucerSwapError, logToolError } from "../errors";
+import { UNTRUSTED_METADATA_NOTE, formatVerificationStatus } from "../utils";
 
 const listPoolsPrompt = (context: Context = {}) => `
 ${PromptGenerator.getContextSnippet(context)}
@@ -39,12 +40,13 @@ Parameters:
 type ListPoolsParams = z.infer<ReturnType<typeof listSaucerSwapPoolsParameters>>;
 
 const renderPool = (pool: SaucerSwapPoolSummary, index: number): string =>
-    `${String(index + 1).padStart(2)}. ${pool.tokenA.symbol} (${pool.tokenA.id}) / ` +
-    `${pool.tokenB.symbol} (${pool.tokenB.id}) — ${pool.feePercent}% fee — ` +
+    `${String(index + 1).padStart(2)}. ${formatVerificationStatus(pool.tokenA.dueDiligenceComplete)} "${pool.tokenA.symbol}" (${pool.tokenA.id}) / ` +
+    `${formatVerificationStatus(pool.tokenB.dueDiligenceComplete)} "${pool.tokenB.symbol}" (${pool.tokenB.id}) — ${pool.feePercent}% fee — ` +
     `$${formatUsd(pool.liquidityUsd)} liquidity`;
 
 const renderRoute = (route: SaucerSwapSwapRoute, index: number): string =>
-    `${String(index + 1).padStart(2)}. ${route.token.symbol} — ${route.token.name} — ` +
+    `${String(index + 1).padStart(2)}. ${formatVerificationStatus(route.token.dueDiligenceComplete)} ` +
+    `"${route.token.symbol}" (name: "${route.token.name}") — ` +
     `id ${route.token.id} — ${route.feePercent}% fee — $${formatUsd(route.liquidityUsd)} liquidity` +
     (route.poolCount > 1 ? ` (${route.poolCount} fee tiers available)` : '');
 
@@ -84,6 +86,8 @@ export class ListSaucerSwapPoolsTool extends BaseTool<ListPoolsParams, ListPools
                     `Top ${pools.length} of ${registry.poolCount} SaucerSwap V2 pools on ${network}, ` +
                     `deepest liquidity first:`,
                     ...pools.map(renderPool),
+                    '',
+                    UNTRUSTED_METADATA_NOTE,
                 ].join('\n'),
             };
         }
@@ -98,8 +102,10 @@ export class ListSaucerSwapPoolsTool extends BaseTool<ListPoolsParams, ListPools
                     `Ask the user which one, then call again with its id:`,
                     ...resolution.candidates.map(
                         (t: SaucerSwapTokenInfo) =>
-                            `- ${t.symbol} — ${t.name} — id ${t.id} — $${formatUsd(t.liquidityUsd)} liquidity`,
+                            `- ${formatVerificationStatus(t.dueDiligenceComplete)} "${t.symbol}" (name: "${t.name}") — id ${t.id} — $${formatUsd(t.liquidityUsd)} liquidity`,
                     ),
+                    '',
+                    UNTRUSTED_METADATA_NOTE,
                 ].join('\n'),
             };
         }
@@ -128,10 +134,11 @@ export class ListSaucerSwapPoolsTool extends BaseTool<ListPoolsParams, ListPools
         return {
             raw: { network, token, routes },
             humanMessage: [
-                `${token.symbol} (${token.id}) can be swapped directly for ${routes.length} token(s) ` +
+                `${formatVerificationStatus(token.dueDiligenceComplete)} "${token.symbol}" (${token.id}) can be swapped directly for ${routes.length} token(s) ` +
                 `on ${network}, deepest liquidity first:`,
                 ...routes.map(renderRoute),
                 '',
+                UNTRUSTED_METADATA_NOTE,
                 `Anything not listed needs two swaps — this plugin routes single-hop only.`,
             ].join('\n'),
         };
