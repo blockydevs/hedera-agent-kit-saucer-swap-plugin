@@ -16,6 +16,7 @@ import { SaucerSwapTokenRegistry } from "../service/token-registry-service";
 import { SaucerSwapError, logToolError } from "../errors";
 import { describeTokenForUser, formatTokenAmount, fromBaseUnit } from "../utils";
 import { LIST_TOKENS_TOOL } from "./list-saucerswap-tokens";
+import { DEFAULT_PLUGIN_SETTINGS, SaucerSwapPluginSettings } from "../options";
 
 const getSwapQuoteV2Prompt = (context: Context = {}) => {
     const contextSnippet = PromptGenerator.getContextSnippet(context);
@@ -39,7 +40,8 @@ Parameters:
 ${usageInstructions}
 
 If the tool reports AMBIGUOUS_TOKEN, several tokens share that symbol or name — relay the
-candidates and ask the user which token id they mean. If it reports POOL_NOT_FOUND, the pair
+candidates and ask the user which token id they mean. If it reports UNVERIFIED_TOKEN, the token has
+not completed SaucerSwap due diligence and cannot be quoted; tell the user rather than trying another id. If it reports POOL_NOT_FOUND, the pair
 has no direct pool; the error lists what each token can be traded against instead.
 
 Example: "Get a quote for swapping 100 HBAR to USDC"
@@ -83,7 +85,10 @@ export class GetSwapQuoteV2Tool extends BaseTool<GetSwapQuoteV2RawParams, GetSwa
     parameters: ReturnType<typeof getSwapQuoteV2Parameters>;
     outputParser = untypedQueryOutputParser;
 
-    constructor(context: Context) {
+    constructor(
+        context: Context,
+        private readonly settings: SaucerSwapPluginSettings = DEFAULT_PLUGIN_SETTINGS,
+    ) {
         super();
         this.description = getSwapQuoteV2Prompt(context);
         this.parameters = getSwapQuoteV2Parameters();
@@ -100,7 +105,7 @@ export class GetSwapQuoteV2Tool extends BaseTool<GetSwapQuoteV2RawParams, GetSwa
             api,
             config.getWrappedHBARTokenId().toString(),
         );
-        return await SaucerSwapV2ParameterNormaliser.normaliseGetSwapQuoteV2Params(params, context, registry);
+        return await SaucerSwapV2ParameterNormaliser.normaliseGetSwapQuoteV2Params(params, context, registry, this.settings);
     }
 
     async coreAction(
@@ -164,6 +169,7 @@ export class GetSwapQuoteV2Tool extends BaseTool<GetSwapQuoteV2RawParams, GetSwa
     }
 }
 
-const tool = (context: Context) => new GetSwapQuoteV2Tool(context);
+const tool = (context: Context, settings?: SaucerSwapPluginSettings) =>
+    new GetSwapQuoteV2Tool(context, settings);
 
 export default tool;

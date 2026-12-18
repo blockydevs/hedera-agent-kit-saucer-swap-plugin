@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SAUCER_SWAP_CONFIG } from "./constants";
+import { DEFAULT_PLUGIN_SETTINGS, SaucerSwapPluginSettings, defaultSlippageBps } from "./options";
 import { DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT } from "./service/token-registry-service";
 
 /**
@@ -39,7 +39,11 @@ export const getSwapQuoteV2ParametersNormalised = () => z.object({
   isOutputWrappedHBAR: z.boolean().describe("Whether the output side is native HBAR"),
 });
 
-export const swapV2Parameters = () => z.object({
+/**
+ * @param settings - operator settings; the slippage ceiling is taken from here so the
+ * model cannot ask for more than the operator allows.
+ */
+export const swapV2Parameters = (settings: SaucerSwapPluginSettings = DEFAULT_PLUGIN_SETTINGS) => z.object({
   tokenIn: z.string().describe(`Token being sold. ${TOKEN_REFERENCE}`),
   tokenOut: z.string().describe(`Token being bought. ${TOKEN_REFERENCE}`),
   amountIn: z.number().describe(AMOUNT_IN),
@@ -48,11 +52,12 @@ export const swapV2Parameters = () => z.object({
     .number()
     .int()
     .min(0)
-    .max(SAUCER_SWAP_CONFIG.MAX_SLIPPAGE_BPS)
+    .max(settings.maxSlippageBps)
     .optional()
     .describe(
       `Maximum acceptable slippage in basis points (1 bps = 0.01%, e.g. 50 = 0.5%). ` +
-      `Defaults to ${SAUCER_SWAP_CONFIG.DEFAULT_SLIPPAGE_BPS} (0.5%).`,
+      `Defaults to ${defaultSlippageBps(settings)}; at most ${settings.maxSlippageBps}. ` +
+      `Only set this when the user asked for a specific tolerance.`,
     ),
 });
 
@@ -68,27 +73,12 @@ export const listSaucerSwapTokensParameters = () => z.object({
     .string()
     .optional()
     .describe('Optional filter matched against token symbol and name, e.g. "usd".'),
-  includeUnverified: z
-    .boolean()
-    .optional()
-    .describe(
-      'Whether to include tokens that have not completed SaucerSwap due diligence. ' +
-      'Defaults to false (verified tokens only).',
-    ),
 });
 
 export const findSaucerSwapTokenParameters = () => z.object({
   query: z
     .string()
     .describe('What the user called the token: symbol, name, Hedera token id or EVM address.'),
-  includeUnverified: z
-    .boolean()
-    .optional()
-    .describe(
-      'Whether to include unverified tokens when searching by symbol or name. ' +
-      'Explicit Hedera token IDs and EVM addresses always resolve regardless of this flag. ' +
-      'Defaults to false.',
-    ),
 });
 
 export const listSaucerSwapPoolsParameters = () => z.object({

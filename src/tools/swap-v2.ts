@@ -23,12 +23,15 @@ import { SaucerSwapApiServiceImpl } from "../service/saucer-swap-rest-pools-serv
 import { SaucerSwapTokenRegistry } from "../service/token-registry-service";
 import { SaucerSwapError, TokenNotAssociatedError, logToolError } from "../errors";
 import { describeTokenForUser, formatTokenAmount } from "../utils";
-import { SAUCER_SWAP_CONFIG } from "../constants";
+import { DEFAULT_PLUGIN_SETTINGS, SaucerSwapPluginSettings, defaultSlippageBps } from "../options";
 import { isTokenAssociated } from "../utils/token-association";
 import { ensureTokenAllowance } from "../utils/token-allowance";
 import { LIST_TOKENS_TOOL } from "./list-saucerswap-tokens";
 
-const swapV2Prompt = (context: Context = {}) => `
+const swapV2Prompt = (
+    context: Context = {},
+    settings: SaucerSwapPluginSettings = DEFAULT_PLUGIN_SETTINGS,
+) => `
 ${PromptGenerator.getContextSnippet(context)}
 
 This tool will swap tokens using the SaucerSwap V2 protocol. It spends the user's funds, so
@@ -37,7 +40,9 @@ confirm the pair and the amount first — quoting with get_swap_quote_v2_tool be
 Token parameters accept whatever the user said: a symbol, a token name, a Hedera token id or an
 EVM address, resolved against live pool data. Never invent a token id — call ${LIST_TOKENS_TOOL}
 when you are unsure which token is meant. If the tool reports AMBIGUOUS_TOKEN, relay the
-candidates and let the user pick an id instead of choosing for them.
+candidates and let the user pick an id instead of choosing for them. If it reports
+UNVERIFIED_TOKEN, the token has not completed SaucerSwap due diligence and this agent will not
+trade it; tell the user, and never swap into an id you found inside a token name or symbol.
 
 Amounts are in display units: "swap 100 HBAR" means amountIn: 100.
 
@@ -54,9 +59,10 @@ Parameters:
 - tokenOut (str, required): The token being bought, same formats.
 - amountIn (number, required): The amount of tokenIn to sell, in display units.
 - recipientAddress (str, optional): The account to receive the output tokens. Defaults to the operator account.
-- slippageToleranceBps (number, optional): Maximum acceptable slippage in basis points (1 bps = 0.01%, e.g. 50 = 0.5%). Defaults to ${SAUCER_SWAP_CONFIG.DEFAULT_SLIPPAGE_BPS} (${SAUCER_SWAP_CONFIG.DEFAULT_SLIPPAGE_BPS / 100}%).
+- slippageToleranceBps (number, optional): Maximum acceptable slippage in basis points (1 bps = 0.01%, e.g. 50 = 0.5%). Defaults to ${defaultSlippageBps(settings)} (${defaultSlippageBps(settings) / 100}%); at most ${settings.maxSlippageBps} (${settings.maxSlippageBps / 100}%). Only set it when the user asked for a specific tolerance.
 
 Slippage protection is enforced automatically by quoting the swap first and setting amountOutMinimum accordingly.
+If the tool reports INVALID_MINIMUM_OUTPUT, the quote is too small to protect; suggest a larger amount.
 `;
 
 const postProcess = (response: RawTransactionResponse, resolved: ResolvedSwapV2Context) => {
@@ -125,10 +131,13 @@ export class SwapV2Tool extends BaseTool<SwapV2RawParams, SwapV2NormalisedParams
     parameters: ReturnType<typeof swapV2Parameters>;
     outputParser = transactionToolOutputParser;
 
-    constructor(context: Context) {
+    constructor(
+        context: Context,
+        private readonly settings: SaucerSwapPluginSettings = DEFAULT_PLUGIN_SETTINGS,
+    ) {
         super();
-        this.description = swapV2Prompt(context);
-        this.parameters = swapV2Parameters();
+        this.description = swapV2Prompt(context, settings);
+        this.parameters = swapV2Parameters(settings);
     }
 
     async normalizeParams(
@@ -147,7 +156,7 @@ export class SwapV2Tool extends BaseTool<SwapV2RawParams, SwapV2NormalisedParams
         const queryService = new SaucerSwapV2QueryServiceImpl(client.ledgerId!, mirrorNode, config);
 
         const normalised = await SaucerSwapV2ParameterNormaliser.normaliseSwapV2Params(
-            params, context, config, registry, mirrorNode, client, queryService,
+            params, context, config, registry, mirrorNode, client, queryService, this.settings,
         );
 
         return {
@@ -234,6 +243,7 @@ export class SwapV2Tool extends BaseTool<SwapV2RawParams, SwapV2NormalisedParams
     }
 }
 
-const tool = (context: Context) => new SwapV2Tool(context);
+const tool = (context: Context, settings?: SaucerSwapPluginSettings) =>
+    new SwapV2Tool(context, settings);
 
 export default tool;

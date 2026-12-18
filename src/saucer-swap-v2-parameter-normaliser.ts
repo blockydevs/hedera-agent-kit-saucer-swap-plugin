@@ -9,6 +9,7 @@ import { SaucerSwapV2ConfigService } from "./service/saucer-swap-v2-config-servi
 import { SaucerSwapV2QueryService } from "./service/saucer-swap-v2-query-service.interface";
 import { buildEncodedPath } from "./utils/swap-path";
 import { SAUCER_SWAP_CONFIG } from "./constants";
+import { DEFAULT_PLUGIN_SETTINGS, SaucerSwapPluginSettings, defaultSlippageBps } from "./options";
 import {
     SaucerSwapTokenInfo,
     SaucerSwapTokenRegistry,
@@ -68,14 +69,18 @@ export default class SaucerSwapV2ParameterNormaliser {
      *
      * @throws {AmbiguousTokenError} when a symbol or name matches several tokens
      * @throws {TokenNotFoundError} when nothing tradable matches
+     * @throws {UnverifiedTokenError} when either token is unverified and the operator
+     * has not set `allowUnverifiedTokens`
      */
     private static resolveTokenPair(
         tokenIn: string,
         tokenOut: string,
         registry: SaucerSwapTokenRegistry,
+        settings: SaucerSwapPluginSettings,
     ): { tokenIn: SaucerSwapTokenInfo; tokenOut: SaucerSwapTokenInfo } {
-        const resolvedIn = registry.resolveOrThrow(tokenIn, 'tokenIn');
-        const resolvedOut = registry.resolveOrThrow(tokenOut, 'tokenOut');
+        const options = { allowUnverified: settings.allowUnverifiedTokens };
+        const resolvedIn = registry.resolveOrThrow(tokenIn, 'tokenIn', options);
+        const resolvedOut = registry.resolveOrThrow(tokenOut, 'tokenOut', options);
 
         if (resolvedIn.id === resolvedOut.id) {
             throw new SaucerSwapError(
@@ -107,10 +112,30 @@ export default class SaucerSwapV2ParameterNormaliser {
         );
     }
 
+    /**
+     * A minimum output of zero lets the router accept any fill, which is the
+     * unprotected swap this normaliser exists to prevent. It happens when the
+     * quote is 0 or so small that applying slippage floors it to 0.
+     */
+    private static assertPositiveMinimumOutput(
+        amountOutMinimum: bigint,
+        quotedAmountOut: bigint,
+        tokenOut: SaucerSwapTokenInfo,
+    ): void {
+        if (amountOutMinimum > 0n) return;
+        throw new SaucerSwapError(
+            `The pool quotes ${quotedAmountOut.toString()} base units of ${tokenOut.symbol} ` +
+            `(${tokenOut.id}) for this amount, which leaves no positive minimum output to protect ` +
+            `the swap. The amount is too small or the pool has no usable liquidity; try a larger amount.`,
+            'INVALID_MINIMUM_OUTPUT',
+        );
+    }
+
     static async normaliseGetSwapQuoteV2Params(
         params: z.infer<ReturnType<typeof getSwapQuoteV2Parameters>>,
         context: Context,
         registry: SaucerSwapTokenRegistry,
+        settings: SaucerSwapPluginSettings = DEFAULT_PLUGIN_SETTINGS,
     ) : Promise<z.infer<ReturnType<typeof getSwapQuoteV2ParametersNormalised>>> {
         const parsedParams: z.infer<ReturnType<typeof getSwapQuoteV2Parameters>> =
         this.parseParamsWithSchema(params, getSwapQuoteV2Parameters, context);
@@ -122,6 +147,7 @@ export default class SaucerSwapV2ParameterNormaliser {
             parsedParams.tokenIn,
             parsedParams.tokenOut,
             registry,
+            settings,
         );
 
         const pool = registry.findPoolForTokens(tokenIn.id, tokenOut.id);
@@ -154,9 +180,10 @@ export default class SaucerSwapV2ParameterNormaliser {
         mirrorNode: IHederaMirrornodeService,
         client: Client,
         queryService: SaucerSwapV2QueryService,
+        settings: SaucerSwapPluginSettings = DEFAULT_PLUGIN_SETTINGS,
     ) : Promise<NormalisedSwapV2Params> {
         const parsedParams: z.infer<ReturnType<typeof swapV2Parameters>> =
-        this.parseParamsWithSchema(params, swapV2Parameters, context);
+        this.parseParamsWithSchema(params, () => swapV2Parameters(settings), context);
 
         if (parsedParams.amountIn <= 0) {
             throw new InvalidAmountError(parsedParams.amountIn);
@@ -166,6 +193,7 @@ export default class SaucerSwapV2ParameterNormaliser {
             parsedParams.tokenIn,
             parsedParams.tokenOut,
             registry,
+            settings,
         );
 
         const recipient = AccountResolver.resolveAccount(parsedParams.recipientAddress, context, client);
@@ -187,7 +215,7 @@ export default class SaucerSwapV2ParameterNormaliser {
           tokenOut.evmAddress.toLowerCase() === wrappedHBarEvmAddress.toLowerCase();
 
         const slippageToleranceBps =
-            parsedParams.slippageToleranceBps ?? SAUCER_SWAP_CONFIG.DEFAULT_SLIPPAGE_BPS;
+            parsedParams.slippageToleranceBps ?? defaultSlippageBps(settings);
         const quotedAmountOut = await queryService.getSwapQuote(
             tokenIn.evmAddress,
             tokenOut.evmAddress,
@@ -195,6 +223,7 @@ export default class SaucerSwapV2ParameterNormaliser {
             poolFeesInHexFormat.toLowerCase(),
         );
         const { min: amountOutMinimum } = calculateSlippageBounds(quotedAmountOut, slippageToleranceBps);
+        this.assertPositiveMinimumOutput(amountOutMinimum, quotedAmountOut, tokenOut);
 
         const exactInputParams = {
             path: routeDataWithFee,

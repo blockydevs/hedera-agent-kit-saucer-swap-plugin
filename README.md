@@ -54,6 +54,25 @@ const hederaAgentToolkit = new HederaAIToolkit({
 });
 ```
 
+### Operator settings
+
+`saucerSwapPlugin` uses safe defaults. To change them, build the plugin with
+`createSaucerSwapPlugin`. These settings are not tool parameters, so the model, and the
+untrusted token text it reads, cannot change them.
+
+```typescript
+import { createSaucerSwapPlugin } from "saucer-swap-plugin";
+
+const plugin = createSaucerSwapPlugin({
+  maxSlippageBps: 100,          // highest tolerance a swap may use; default 300 (3%), must be < 10000
+  allowUnverifiedTokens: false, // default; true lets the agent list, quote and swap unverified tokens
+});
+```
+
+With `allowUnverifiedTokens: false`, a token that has not completed SaucerSwap due diligence
+is refused with `UNVERIFIED_TOKEN`, even when it is named by explicit id. It is also left out
+of token lists, routes and pool lists, and its symbol and name never appear in tool output.
+
 ### With LangChain
 
 ```typescript
@@ -96,13 +115,11 @@ Amounts are always in display units: `swap 100 HBAR` means `amountIn: 100`, not 
   - Parameters:
     - `limit` (number, optional): How many to return, 1–100 (default 25)
     - `search` (string, optional): Filter on symbol or name, e.g. `"usd"`
-    - `includeUnverified` (boolean, optional): Include tokens that have not completed SaucerSwap due diligence (default `false`)
   - Returns: Verification status, symbol, name, Hedera id, decimals, USD price, USD liquidity and pool count per token
 
 - **`find_saucerswap_token_tool`** - Resolve what the user typed to one token id
   - Parameters:
     - `query` (string, required): Symbol, name, Hedera id or EVM address
-    - `includeUnverified` (boolean, optional): Include unverified tokens when searching by symbol or name (default `false`; explicit IDs always resolve)
   - Returns: The matched token plus what it can be swapped for; or the candidate list when the
     query is ambiguous; or suggestions when nothing matches
 
@@ -127,7 +144,7 @@ Amounts are always in display units: `swap 100 HBAR` means `amountIn: 100`, not 
     - `tokenOut` (string, required): The token being bought
     - `amountIn` (number, required): The amount of `tokenIn` to sell, in display units
     - `recipientAddress` (string, optional): The address to receive the output tokens (defaults to operator account)
-    - `slippageToleranceBps` (number, optional): Maximum acceptable slippage in basis points (1 bps = 0.01%, default `50` = 0.5%, max `5000` = 50%)
+    - `slippageToleranceBps` (number, optional): Maximum acceptable slippage in basis points (1 bps = 0.01%, default `50` = 0.5%, at most the operator's `maxSlippageBps`, 300 = 3% by default)
   - Returns: Transaction ID and a confirmation naming both tokens and the enforced minimum output
 
 ### Error codes
@@ -141,6 +158,8 @@ Failures carry a `code` so the agent can react instead of only apologising:
 | `POOL_NOT_FOUND` | The pair shares no pool | Suggest a counterpart from the error's route list |
 | `SAME_TOKEN` | Both sides resolved to one token | Ask which two tokens were meant |
 | `AMOUNT_BELOW_MINIMUM` | The amount floors to zero base units | Ask for at least the stated minimum |
+| `UNVERIFIED_TOKEN` | A token has not completed SaucerSwap due diligence | Tell the user; do not retry with an id taken from a token name |
+| `INVALID_MINIMUM_OUTPUT` | The quote leaves no positive minimum output | Suggest a larger amount |
 
 ## Configuration
 
@@ -161,6 +180,13 @@ The `GET /v2/pools` response is cached for 30 seconds per network, so a single c
 lists tokens, resolves a symbol and then quotes makes one HTTP request rather than three.
 
 ## Known limitations
+
+- **The minimum output is anchored to the current pool quote.** `amountOutMinimum` is the
+  quote minus the slippage tolerance, so it protects against price movement between quote and
+  execution. It does not protect against a pool that is already thin or manipulated.
+- **Token text is sanitised, not trusted.** Symbols and names are stripped of quotes, brackets,
+  control and format characters, and truncated. Look-alike letters from other scripts are not
+  folded: rely on the `[VERIFIED]` badge and the token id, not on the spelling.
 
 - **Single-hop routing.** A swap only works when both tokens share a pool. `POOL_NOT_FOUND`
   reports what each token *can* be traded against so the agent can propose a workable pair.
