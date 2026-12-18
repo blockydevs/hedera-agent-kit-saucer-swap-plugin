@@ -14,11 +14,14 @@ import { SaucerSwapV2ConfigService } from "../service/saucer-swap-v2-config-serv
 import { SaucerSwapApiServiceImpl } from "../service/saucer-swap-rest-pools-service";
 import { SaucerSwapTokenRegistry } from "../service/token-registry-service";
 import { SaucerSwapError, logToolError } from "../errors";
-import { describeTokenForUser, formatTokenAmount, fromBaseUnit } from "../utils";
+import { calculateSlippageBounds, describeTokenForUser, formatTokenAmount, fromBaseUnit } from "../utils";
 import { LIST_TOKENS_TOOL } from "./list-saucerswap-tokens";
-import { DEFAULT_PLUGIN_SETTINGS, SaucerSwapPluginSettings } from "../options";
+import { DEFAULT_PLUGIN_SETTINGS, SaucerSwapPluginSettings, defaultSlippageBps } from "../options";
 
-const getSwapQuoteV2Prompt = (context: Context = {}) => {
+const getSwapQuoteV2Prompt = (
+    context: Context = {},
+    settings: SaucerSwapPluginSettings = DEFAULT_PLUGIN_SETTINGS,
+) => {
     const contextSnippet = PromptGenerator.getContextSnippet(context);
     const usageInstructions = PromptGenerator.getParameterUsageInstructions();
 
@@ -32,6 +35,10 @@ or an EVM address — and are resolved against live pool data. Never invent a to
 you do not know which token the user means, call ${LIST_TOKENS_TOOL} first.
 
 Amounts are in display units, so pass the number the user said (100 HBAR -> amountIn: 100).
+
+The result includes a suggested minimum output (the quote less ${defaultSlippageBps(settings) / 100}% slippage). A swap
+needs the user to approve a minimum: show them the quote and the suggested minimum, and pass the
+minimum they approve to swap_v2_tool as amountOutMinimum.
 
 Parameters:
 - tokenIn (str, required): The token being sold. Symbol, name, Hedera id ("0.0.456858") or EVM address. "HBAR" is routed via WHBAR.
@@ -53,6 +60,8 @@ type GetSwapQuoteV2NormalisedParams = z.infer<ReturnType<typeof getSwapQuoteV2Pa
 
 const postProcess = (
     amountOutBase: bigint,
+    suggestedMinimumBase: bigint,
+    slippageBps: number,
     params: GetSwapQuoteV2NormalisedParams,
 ) => {
     const amountIn = formatTokenAmount(params.amountIn, params.tokenInDecimals);
@@ -72,7 +81,12 @@ const postProcess = (
         `${amountOut} ${tokenOutLabel}. ` +
         `Rate: 1 ${params.tokenInSymbol} ≈ ${rate.toPrecision(8)} ${params.tokenOutSymbol}. ` +
         `Routed through the ${params.feePercent}% fee pool. ` +
-        `The quote is indicative — it excludes slippage and Hedera network fees.`
+        `The quote is indicative — it excludes slippage and Hedera network fees. ` +
+        (suggestedMinimumBase > 0n
+            ? `Suggested minimum output at ${slippageBps / 100}% slippage: ` +
+              `${formatTokenAmount(suggestedMinimumBase, params.tokenOutDecimals)} ${params.tokenOutSymbol}. ` +
+              `Ask the user to approve a minimum before swapping.`
+            : `The quote is too small to protect with a minimum output; suggest a larger amount.`)
     );
 };
 
@@ -90,7 +104,7 @@ export class GetSwapQuoteV2Tool extends BaseTool<GetSwapQuoteV2RawParams, GetSwa
         private readonly settings: SaucerSwapPluginSettings = DEFAULT_PLUGIN_SETTINGS,
     ) {
         super();
-        this.description = getSwapQuoteV2Prompt(context);
+        this.description = getSwapQuoteV2Prompt(context, settings);
         this.parameters = getSwapQuoteV2Parameters();
     }
 
@@ -122,6 +136,8 @@ export class GetSwapQuoteV2Tool extends BaseTool<GetSwapQuoteV2RawParams, GetSwa
             normalisedParams.amountIn,
             normalisedParams.poolFeesInHexFormat.toLowerCase(),
         );
+        const slippageBps = defaultSlippageBps(this.settings);
+        const { min: suggestedMinimum } = calculateSlippageBounds(quote, slippageBps);
         return {
             raw: {
                 // `quote` stays in base units for backwards compatibility, as an exact string.
@@ -139,8 +155,13 @@ export class GetSwapQuoteV2Tool extends BaseTool<GetSwapQuoteV2RawParams, GetSwa
                     decimals: normalisedParams.tokenOutDecimals,
                 },
                 feePercent: normalisedParams.feePercent,
+                // Display units, ready to pass to swap_v2_tool once the user approves it.
+                suggestedAmountOutMinimum: suggestedMinimum > 0n
+                    ? formatTokenAmount(suggestedMinimum, normalisedParams.tokenOutDecimals)
+                    : null,
+                suggestedSlippageBps: slippageBps,
             },
-            humanMessage: postProcess(quote, normalisedParams),
+            humanMessage: postProcess(quote, suggestedMinimum, slippageBps, normalisedParams),
         };
     }
 

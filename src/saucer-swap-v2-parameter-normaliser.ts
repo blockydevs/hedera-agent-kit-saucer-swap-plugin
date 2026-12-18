@@ -3,7 +3,13 @@ import { getSwapQuoteV2Parameters, getSwapQuoteV2ParametersNormalised, swapV2Par
 import { Client } from "@hiero-ledger/sdk";
 import { ethers } from "ethers";
 import z from 'zod';
-import { calculateSlippageBounds, feeTierToPercent, toBaseUnitBigInt, toSafeExactNumber } from "./utils";
+import {
+    calculateSlippageBounds,
+    feeTierToPercent,
+    formatTokenAmount,
+    toBaseUnitBigInt,
+    toSafeExactNumber,
+} from "./utils";
 import SwapRouterAbi from './abi/SwapRouter.json'
 import { SaucerSwapV2ConfigService } from "./service/saucer-swap-v2-config-service";
 import { SaucerSwapV2QueryService } from "./service/saucer-swap-v2-query-service.interface";
@@ -30,7 +36,12 @@ export type ResolvedSwapV2Context = {
     feePercent: number;
     /** Quoted output in the output token's base units before slippage. */
     quotedAmountOutBase: bigint;
-    /** Minimum acceptable output in the output token's base units after slippage. */
+    /** The minimum the user approved, in the output token's base units. */
+    userAmountOutMinimumBase: bigint;
+    /**
+     * Minimum output encoded in the transaction: the stricter of the user's minimum
+     * and the live quote less the slippage tolerance. Always positive.
+     */
     amountOutMinimumBase: bigint;
     /** Slippage tolerance applied, in basis points. */
     slippageToleranceBps: number;
@@ -113,21 +124,50 @@ export default class SaucerSwapV2ParameterNormaliser {
     }
 
     /**
-     * A minimum output of zero lets the router accept any fill, which is the
-     * unprotected swap this normaliser exists to prevent. It happens when the
-     * quote is 0 or so small that applying slippage floors it to 0.
+     * Converts the user's approved minimum to base units exactly. A minimum is never
+     * rounded down: that would quietly weaken the limit the user agreed to.
      */
-    private static assertPositiveMinimumOutput(
-        amountOutMinimum: bigint,
+    private static normaliseMinimumOutput(amount: string, tokenOut: SaucerSwapTokenInfo): bigint {
+        const decimals = tokenOut.decimals;
+        if (!Number.isSafeInteger(decimals) || decimals < 0 || decimals > 255) {
+            throw new SaucerSwapError('Output token decimals are invalid', 'INVALID_MINIMUM_OUTPUT');
+        }
+        const [whole, fraction = ''] = amount.split('.');
+        // Extra trailing zeros do not change the value; any nonzero discarded digit does.
+        if (/[1-9]/.test(fraction.slice(decimals))) {
+            throw new SaucerSwapError(
+                `Minimum output ${amount} cannot be represented exactly: ${tokenOut.symbol} has ` +
+                `${decimals} decimals. Ask the user for a representable minimum; do not round it down.`,
+                'INVALID_MINIMUM_OUTPUT',
+            );
+        }
+        const baseUnits = BigInt(whole + fraction.slice(0, decimals).padEnd(decimals, '0'));
+        if (baseUnits <= 0n || baseUnits > (1n << 256n) - 1n) {
+            throw new SaucerSwapError(
+                'Minimum output must be a positive uint256 amount in output-token base units',
+                'INVALID_MINIMUM_OUTPUT',
+            );
+        }
+        return baseUnits;
+    }
+
+    /**
+     * The live quote is the sanity check on the user's minimum. If it is already
+     * below what the user approved, the price moved or the pool was drained since
+     * the user saw a quote, and the swap would revert on chain anyway.
+     */
+    private static assertQuoteMeetsMinimum(
         quotedAmountOut: bigint,
+        userAmountOutMinimum: bigint,
         tokenOut: SaucerSwapTokenInfo,
     ): void {
-        if (amountOutMinimum > 0n) return;
+        if (quotedAmountOut >= userAmountOutMinimum && quotedAmountOut > 0n) return;
         throw new SaucerSwapError(
-            `The pool quotes ${quotedAmountOut.toString()} base units of ${tokenOut.symbol} ` +
-            `(${tokenOut.id}) for this amount, which leaves no positive minimum output to protect ` +
-            `the swap. The amount is too small or the pool has no usable liquidity; try a larger amount.`,
-            'INVALID_MINIMUM_OUTPUT',
+            `The pool now quotes ${formatTokenAmount(quotedAmountOut, tokenOut.decimals)} ` +
+            `${tokenOut.symbol} (${tokenOut.id}), below the approved minimum of ` +
+            `${formatTokenAmount(userAmountOutMinimum, tokenOut.decimals)}. Nothing was sent. ` +
+            `Show the user the new quote and ask before swapping again; do not lower the minimum yourself.`,
+            'QUOTE_BELOW_MINIMUM',
         );
     }
 
@@ -196,6 +236,8 @@ export default class SaucerSwapV2ParameterNormaliser {
             settings,
         );
 
+        const userAmountOutMinimum = this.normaliseMinimumOutput(parsedParams.amountOutMinimum, tokenOut);
+
         const recipient = AccountResolver.resolveAccount(parsedParams.recipientAddress, context, client);
         const recipientAddress = await AccountResolver.getHederaEVMAddress(recipient, mirrorNode);
 
@@ -222,8 +264,9 @@ export default class SaucerSwapV2ParameterNormaliser {
             amountIn,
             poolFeesInHexFormat.toLowerCase(),
         );
-        const { min: amountOutMinimum } = calculateSlippageBounds(quotedAmountOut, slippageToleranceBps);
-        this.assertPositiveMinimumOutput(amountOutMinimum, quotedAmountOut, tokenOut);
+        this.assertQuoteMeetsMinimum(quotedAmountOut, userAmountOutMinimum, tokenOut);
+        const { min: quoteFloor } = calculateSlippageBounds(quotedAmountOut, slippageToleranceBps);
+        const amountOutMinimum = quoteFloor > userAmountOutMinimum ? quoteFloor : userAmountOutMinimum;
 
         const exactInputParams = {
             path: routeDataWithFee,
@@ -267,6 +310,7 @@ export default class SaucerSwapV2ParameterNormaliser {
                 recipientAccountId: recipient,
                 feePercent: feeTierToPercent(poolFees),
                 quotedAmountOutBase: quotedAmountOut,
+                userAmountOutMinimumBase: userAmountOutMinimum,
                 amountOutMinimumBase: amountOutMinimum,
                 slippageToleranceBps,
             },

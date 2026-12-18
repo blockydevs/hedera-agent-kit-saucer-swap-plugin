@@ -34,8 +34,12 @@ const swapV2Prompt = (
 ) => `
 ${PromptGenerator.getContextSnippet(context)}
 
-This tool will swap tokens using the SaucerSwap V2 protocol. It spends the user's funds, so
-confirm the pair and the amount first — quoting with get_swap_quote_v2_tool beforehand is the norm.
+This tool will swap tokens using the SaucerSwap V2 protocol. It spends the user's funds.
+
+Before calling it: quote with get_swap_quote_v2_tool, show the user the quote and its suggested
+minimum output, and get the user's explicit approval of a minimum. Pass that approved figure as
+amountOutMinimum. Never invent a minimum, reuse one the user did not approve, or lower it after
+a failure.
 
 Token parameters accept whatever the user said: a symbol, a token name, a Hedera token id or an
 EVM address, resolved against live pool data. Never invent a token id — call ${LIST_TOKENS_TOOL}
@@ -58,22 +62,26 @@ Parameters:
 - tokenIn (str, required): The token being sold. Symbol, name, Hedera id ("0.0.456858") or EVM address. "HBAR" is routed via WHBAR.
 - tokenOut (str, required): The token being bought, same formats.
 - amountIn (number, required): The amount of tokenIn to sell, in display units.
+- amountOutMinimum (str, required): The minimum amount of tokenOut the user approved, in display units as a decimal string, e.g. "6.6".
 - recipientAddress (str, optional): The account to receive the output tokens. Defaults to the operator account.
 - slippageToleranceBps (number, optional): Maximum acceptable slippage in basis points (1 bps = 0.01%, e.g. 50 = 0.5%). Defaults to ${defaultSlippageBps(settings)} (${defaultSlippageBps(settings) / 100}%); at most ${settings.maxSlippageBps} (${settings.maxSlippageBps / 100}%). Only set it when the user asked for a specific tolerance.
 
-Slippage protection is enforced automatically by quoting the swap first and setting amountOutMinimum accordingly.
-If the tool reports INVALID_MINIMUM_OUTPUT, the quote is too small to protect; suggest a larger amount.
+The tool re-quotes before sending. The transaction enforces the stricter of the approved minimum and
+the fresh quote less the slippage tolerance. If the fresh quote is already below the approved minimum,
+it reports QUOTE_BELOW_MINIMUM and sends nothing: show the user the new quote and ask again.
+INVALID_MINIMUM_OUTPUT means the minimum is not a positive amount the output token can represent.
 `;
 
 const postProcess = (response: RawTransactionResponse, resolved: ResolvedSwapV2Context) => {
     const minOut = formatTokenAmount(resolved.amountOutMinimumBase, resolved.tokenOut.decimals);
+    const approvedMin = formatTokenAmount(resolved.userAmountOutMinimumBase, resolved.tokenOut.decimals);
     const slippagePct = resolved.slippageToleranceBps / 100;
     return (
         `Swapped ${resolved.amountInDisplay} ` +
         `${describeTokenForUser(resolved.tokenIn.symbol, resolved.tokenIn.id, resolved.isInputWrappedHBAR)} ` +
         `for ${describeTokenForUser(resolved.tokenOut.symbol, resolved.tokenOut.id, resolved.isOutputWrappedHBAR)} ` +
         `through the ${resolved.feePercent}% fee pool ` +
-        `(min output: ${minOut}, slippage tolerance: ${slippagePct}%), ` +
+        `(enforced min output: ${minOut}; approved minimum: ${approvedMin}; slippage tolerance: ${slippagePct}%), ` +
         `sent to ${resolved.recipientAccountId}.\nTransaction ID: ${response.transactionId}`
     );
 };

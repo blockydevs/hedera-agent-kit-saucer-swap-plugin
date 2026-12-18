@@ -47,6 +47,16 @@ export const swapV2Parameters = (settings: SaucerSwapPluginSettings = DEFAULT_PL
   tokenIn: z.string().describe(`Token being sold. ${TOKEN_REFERENCE}`),
   tokenOut: z.string().describe(`Token being bought. ${TOKEN_REFERENCE}`),
   amountIn: z.number().describe(AMOUNT_IN),
+  amountOutMinimum: z.string()
+    .max(512)
+    .regex(/^[0-9]+(?:\.[0-9]+)?$/, "Use a plain decimal string, without signs or exponent notation")
+    .refine(value => /[1-9]/.test(value), "Minimum output must be greater than zero")
+    .describe(
+      "The minimum amount of tokenOut the user explicitly approved, in display units as a decimal " +
+      'string (e.g. "6.6" USDC). Required. Take it from the user\'s confirmation of a quote; never ' +
+      "infer a default, substitute a newer quote, or lower it. Must be exactly representable in the " +
+      "output token's decimals.",
+    ),
   recipientAddress: z.string().optional().describe("Recipient address. Defaults to the operator account."),
   slippageToleranceBps: z
     .number()

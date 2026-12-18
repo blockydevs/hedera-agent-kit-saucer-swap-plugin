@@ -136,16 +136,21 @@ Amounts are always in display units: `swap 100 HBAR` means `amountIn: 100`, not 
     - `tokenIn` (string, required): The token being sold
     - `tokenOut` (string, required): The token being bought
     - `amountIn` (number, required): The amount of `tokenIn` to sell, in display units
-  - Returns: The output amount in display units, the rate, and the fee tier used
+  - Returns: The output amount in display units, the rate, the fee tier used, and a suggested
+    minimum output (`suggestedAmountOutMinimum`) at the default slippage for the user to approve
 
 - **`swap_v2_tool`** - Execute a token swap on SaucerSwap V2
   - Parameters:
     - `tokenIn` (string, required): The token being sold
     - `tokenOut` (string, required): The token being bought
     - `amountIn` (number, required): The amount of `tokenIn` to sell, in display units
+    - `amountOutMinimum` (string, required): The minimum amount of `tokenOut` the user approved, in display units as a decimal string (e.g. `"6.6"`). It must be exactly representable in the output token's decimals and is never rounded down
     - `recipientAddress` (string, optional): The address to receive the output tokens (defaults to operator account)
     - `slippageToleranceBps` (number, optional): Maximum acceptable slippage in basis points (1 bps = 0.01%, default `50` = 0.5%, at most the operator's `maxSlippageBps`, 300 = 3% by default)
-  - Returns: Transaction ID and a confirmation naming both tokens and the enforced minimum output
+  - Before sending, the tool re-quotes. The transaction enforces the stricter of `amountOutMinimum`
+    and the fresh quote less the slippage tolerance. If the fresh quote is already below
+    `amountOutMinimum`, it sends nothing and reports `QUOTE_BELOW_MINIMUM`
+  - Returns: Transaction ID and a confirmation naming both tokens, the approved minimum and the enforced minimum output
 
 ### Error codes
 
@@ -159,7 +164,8 @@ Failures carry a `code` so the agent can react instead of only apologising:
 | `SAME_TOKEN` | Both sides resolved to one token | Ask which two tokens were meant |
 | `AMOUNT_BELOW_MINIMUM` | The amount floors to zero base units | Ask for at least the stated minimum |
 | `UNVERIFIED_TOKEN` | A token has not completed SaucerSwap due diligence | Tell the user; do not retry with an id taken from a token name |
-| `INVALID_MINIMUM_OUTPUT` | The quote leaves no positive minimum output | Suggest a larger amount |
+| `INVALID_MINIMUM_OUTPUT` | `amountOutMinimum` is not a positive amount the output token can represent | Ask the user for a valid minimum; never round it down |
+| `QUOTE_BELOW_MINIMUM` | The fresh quote is below the approved minimum; nothing was sent | Show the new quote and ask the user again |
 
 ## Configuration
 
@@ -181,9 +187,10 @@ lists tokens, resolves a symbol and then quotes makes one HTTP request rather th
 
 ## Known limitations
 
-- **The minimum output is anchored to the current pool quote.** `amountOutMinimum` is the
-  quote minus the slippage tolerance, so it protects against price movement between quote and
-  execution. It does not protect against a pool that is already thin or manipulated.
+- **The approved minimum is only as good as the approval.** The model passes `amountOutMinimum`,
+  so an agent that skips asking the user can still choose it. The fresh quote less the slippage
+  tolerance stays in force as a floor under it. If the pool was thin or manipulated before the
+  user approved, though, the quote they saw is already bad.
 - **Token text is sanitised, not trusted.** Symbols and names are stripped of quotes, brackets,
   control and format characters, and truncated. Look-alike letters from other scripts are not
   folded: rely on the `[VERIFIED]` badge and the token id, not on the spelling.
@@ -249,11 +256,13 @@ agent > USDC (0.0.456858) can be swapped directly for HBAR, USDC[hts], USDT0, ..
 user  > quote 100 hbar to usdc
         -> get_swap_quote_v2_tool { tokenIn: "HBAR", tokenOut: "0.0.456858", amountIn: 100 }
 agent > Swapping 100 HBAR returns about 6.68 USDC. Rate: 1 HBAR ≈ 0.0668 USDC.
-        Routed through the 0.15% fee pool.
+        Routed through the 0.15% fee pool. Suggested minimum output at 0.5% slippage:
+        6.6466 USDC. Do you approve that minimum?
 
-user  > do it
-        -> swap_v2_tool { tokenIn: "HBAR", tokenOut: "0.0.456858", amountIn: 100 }
-agent > Swapped 100 HBAR (0.0.1456986) for USDC (0.0.456858) through the 0.15% fee pool.
+user  > yes, do it
+        -> swap_v2_tool { tokenIn: "HBAR", tokenOut: "0.0.456858", amountIn: 100, amountOutMinimum: "6.6466" }
+agent > Swapped 100 HBAR for USDC (0.0.456858) through the 0.15% fee pool
+        (enforced min output: 6.6466; approved minimum: 6.6466; slippage tolerance: 0.5%).
         Transaction ID: 0.0.5273913@1755164231.123456789
 ```
 
